@@ -24,14 +24,17 @@ const summary = {
   data_provenance: {},
 }
 
-async function mockBackend(page) {
+async function mockBackend(page, onMySignalScan) {
   await page.route('http://127.0.0.1:8000/**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     if (url.pathname === '/api/auth/status') return route.fulfill({ json: { authenticated: true } })
     if (url.pathname === '/api/profile') return route.fulfill({ json: profile })
     if (url.pathname === '/api/signals/scans' && request.method() === 'POST') return route.fulfill({ json: { job_id: 'ui-test-job' } })
-    if (url.pathname === '/api/signals/my-stocks/scans' && request.method() === 'POST') return route.fulfill({ json: { job_id: 'ui-test-job' } })
+    if (url.pathname === '/api/signals/my-stocks/scans' && request.method() === 'POST') {
+      onMySignalScan?.()
+      return route.fulfill({ json: { job_id: 'ui-test-job' } })
+    }
     if (url.pathname === '/api/signals/scans/ui-test-job') return route.fulfill({ json: { status: 'complete', progress: 100, summary, results: [row], highlights: { bullish: [row], bearish: [] } } })
     if (url.pathname === '/api/auth/session' && request.method() === 'DELETE') return route.fulfill({ status: 204, body: '' })
     return route.fulfill({ status: 404, json: { detail: `Unmocked UI test request: ${url.pathname}` } })
@@ -149,7 +152,10 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
               await page.getByRole('button', { name: /generate signals/i }).click()
               await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
             }
-            if (tab === 'My Signal') await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
+            if (tab === 'My Signal') {
+              await page.getByRole('button', { name: /refresh/i }).click()
+              await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
+            }
             await expectLayoutFits(page, `${theme} ${tab}`)
           }
           await page.getByRole('tab', { name: 'Overview' }).click()
@@ -187,10 +193,40 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
       await page.getByRole('tab', { name: 'My Signal' }).click()
       await expect(page.getByRole('heading', { name: 'Your holdings and signals' })).toBeVisible()
       await expectScannerControlSpacing(page, 'My Signal')
+      await page.getByRole('button', { name: /refresh/i }).click()
       await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
       await expectGapBetween(page, '.my-signal-view .signals-heading', '.portfolio-guide', 'My Signal guide')
       await expectGapBetween(page, '.portfolio-guide', '.my-signal-view .scanner-controls', 'My Signal settings')
       await expectLayoutFits(page, 'My Signal')
+    })
+
+    test('My Signal restores its last scan and waits for Refresh before calling the API', async ({ page }) => {
+      let scanRequests = 0
+      await mockBackend(page, () => { scanRequests += 1 })
+      await page.goto('/')
+      const autoScanRequest = page.waitForRequest(
+        (request) => request.url().includes('/api/signals/my-stocks/scans') && request.method() === 'POST',
+        { timeout: 750 },
+      ).then(() => true).catch(() => false)
+      await page.getByRole('tab', { name: 'My Signal' }).click()
+      expect(await autoScanRequest, 'opening My Signal does not start a scan').toBe(false)
+      expect(scanRequests).toBe(0)
+      await expect(page.getByText('Select Refresh to load your current broker holdings and signals.')).toBeVisible()
+
+      await page.getByRole('button', { name: /refresh/i }).click()
+      await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('kiteconnect.latestMySignalScan.v1'))).not.toBeNull()
+      expect(scanRequests).toBe(1)
+
+      await page.getByRole('tab', { name: 'Overview' }).click()
+      await page.getByRole('tab', { name: 'My Signal' }).click()
+      await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
+      expect(scanRequests).toBe(1)
+
+      await page.reload()
+      await page.getByRole('tab', { name: 'My Signal' }).click()
+      await expect(page.getByRole('row').filter({ hasText: 'INFY' })).toBeVisible()
+      expect(scanRequests).toBe(1)
     })
   })
 }

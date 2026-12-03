@@ -1,9 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 const SIGNAL_SESSION_KEY = 'kiteconnect.latestSignalScan.v1'
+const MY_SIGNAL_SESSION_KEY = 'kiteconnect.latestMySignalScan.v1'
 const THEME_STORAGE_KEY = 'kiteconnect.dashboardTheme.v1'
 const THEMES = ['dark', 'light', 'colorful']
+
+function savedScan(storageKey) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
+    return saved?.status === 'complete' && saved?.summary && Array.isArray(saved?.results) ? saved : null
+  } catch {
+    return null
+  }
+}
+
+function clearCachedScans() {
+  try {
+    sessionStorage.removeItem(SIGNAL_SESSION_KEY)
+    sessionStorage.removeItem(MY_SIGNAL_SESSION_KEY)
+  } catch {
+    // Storage may be unavailable; signing out still proceeds.
+  }
+}
 
 function savedTheme() {
   try {
@@ -80,6 +99,7 @@ function Login({ onLogin }) {
     setBusy(true)
     try {
       await request('/api/auth/login', { method: 'POST', body: JSON.stringify({ credentials: form }) })
+      clearCachedScans()
       setForm({ api_key: '', api_secret: '', request_token: '' })
       onLogin()
     } catch (err) {
@@ -193,14 +213,7 @@ function UserTab({ profile, loading, error, onRetry }) {
 }
 
 function SignalsTab() {
-  const [job, setJob] = useState(() => {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(SIGNAL_SESSION_KEY) || 'null')
-      return saved?.status === 'complete' && saved?.summary && Array.isArray(saved?.results) ? saved : null
-    } catch {
-      return null
-    }
-  })
+  const [job, setJob] = useState(() => savedScan(SIGNAL_SESSION_KEY))
   const [inputs, setInputs] = useState(() => ({
     short_period: String(job?.summary?.short_period ?? 6),
     long_period: String(job?.summary?.long_period ?? 30),
@@ -370,9 +383,14 @@ function SignalsTab() {
 
 
 function MySignalTab() {
-  const [inputs, setInputs] = useState({ short_period: '6', long_period: '30', lookback_days: '90', max_stocks: '100' })
+  const [job, setJob] = useState(() => savedScan(MY_SIGNAL_SESSION_KEY))
+  const [inputs, setInputs] = useState(() => ({
+    short_period: String(job?.summary?.short_period ?? 6),
+    long_period: String(job?.summary?.long_period ?? 30),
+    lookback_days: String(job?.summary?.lookback_days ?? 90),
+    max_stocks: String(job?.summary?.max_stocks ?? 100),
+  }))
   const [jobId, setJobId] = useState('')
-  const [job, setJob] = useState(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
   const isScanning = job?.status === 'queued' || job?.status === 'running'
@@ -381,7 +399,6 @@ function MySignalTab() {
   const [search, setSearch] = useState('')
   const [sortBy, setSortBy] = useState('crossover_date')
   const [sortDirection, setSortDirection] = useState('desc')
-  const hasStartedInitialScan = useRef(false)
   const visibleResults = useMemo(() => {
     const query = search.trim().toLowerCase()
     const filtered = results.filter((row) => !query || row.ticker.toLowerCase().includes(query) || (row.company || '').toLowerCase().includes(query))
@@ -420,6 +437,15 @@ function MySignalTab() {
     poll()
     return () => { active = false; clearTimeout(timer) }
   }, [jobId])
+
+  useEffect(() => {
+    if (job?.status !== 'complete' || !job.summary || !Array.isArray(job.results)) return
+    try {
+      sessionStorage.setItem(MY_SIGNAL_SESSION_KEY, JSON.stringify(job))
+    } catch {
+      // Keep the current page usable when browser session storage is unavailable or full.
+    }
+  }, [job])
 
   function toggleSort(key) {
     if (sortBy === key) setSortDirection((current) => current === 'asc' ? 'desc' : 'asc')
@@ -464,12 +490,6 @@ function MySignalTab() {
     }
   }
 
-  useEffect(() => {
-    if (hasStartedInitialScan.current) return
-    hasStartedInitialScan.current = true
-    refresh()
-  }, [])
-
   const refreshedAt = summary?.as_of ? new Date(summary.as_of).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : null
   const quality = summary?.data_quality
 
@@ -477,7 +497,7 @@ function MySignalTab() {
     <section className="signals-view my-signal-view">
       <div className="section-heading signals-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> PORTFOLIO REVIEW · MY STOCKS</div><h1>My Signal</h1><p>Review SMA crossover signals alongside your current broker NSE equity holdings.</p></div><div className="signals-heading-actions"><div className="last-refreshed"><span>LAST REFRESHED</span><strong>{refreshedAt || 'Not refreshed yet'}</strong></div><button className="secondary-button refresh-button" type="button" onClick={refresh} disabled={starting || isScanning}>{starting || isScanning ? <><Spinner /> Refreshing</> : <>↻ <span>Refresh</span></>}</button></div></div>
 
-      <div className="signal-guide portfolio-guide"><div className="guide-heading"><span className="guide-icon">i</span><div><h2>How to use My Signal</h2><p>Portfolio review factors · SMA + ATR risk levels · read-only, no orders.</p></div></div><div className="guide-directions"><div><span className="guide-indicator bullish-dot" /><p><strong>BUY MORE review</strong> — a fresh bullish crossover in a stock you hold. Treat it as a reason to review, not a recommendation to add shares.</p></div><div><span className="guide-indicator bearish-dot" /><p><strong>SELL / EXIT review</strong> — a fresh bearish crossover. Review the holding and your own plan; no sell order is placed.</p></div></div><div className="levels-method"><strong>How each factor contributes:</strong> SMA crossover labels identify recent direction; ATR(14) sets historical reference risk levels; </div><div className="guide-footer">The broker holdings API supplies long-term equity holdings. P&amp;L and last price come from the holdings response. SMA/ATR reference levels use completed daily candles at the crossover, not your average cost or an actual fill. Holdings and P&amp;L are fetched for this page and are not saved in browser storage. Volume confirmation, RSI/ADX, market breadth, and sector-relative strength are possible future filters and are not yet included.</div></div>
+      <div className="signal-guide portfolio-guide"><div className="guide-heading"><span className="guide-icon">i</span><div><h2>How to use My Signal</h2><p>Portfolio review factors · SMA + ATR risk levels · read-only, no orders.</p></div></div><div className="guide-directions"><div><span className="guide-indicator bullish-dot" /><p><strong>BUY MORE review</strong> — a fresh bullish crossover in a stock you hold. Treat it as a reason to review, not a recommendation to add shares.</p></div><div><span className="guide-indicator bearish-dot" /><p><strong>SELL / EXIT review</strong> — a fresh bearish crossover. Review the holding and your own plan; no sell order is placed.</p></div></div><div className="levels-method"><strong>How each factor contributes:</strong> SMA crossover labels identify recent direction; ATR(14) sets historical reference risk levels; </div><div className="guide-footer">The broker holdings API supplies long-term equity holdings. P&amp;L and last price come from the holdings response. SMA/ATR reference levels use completed daily candles at the crossover, not your average cost or an actual fill. The last completed scan is cached in this browser tab's session storage to avoid repeat API calls; it is cleared when the tab session ends or storage is cleared. Volume confirmation, RSI/ADX, market breadth, and sector-relative strength are possible future filters and are not yet included.</div></div>
 
       <form className="scanner-controls" onSubmit={refresh}><div className="scanner-control-heading"><div><h2>Signal settings</h2><p>Use the same crossover and ATR method as the Nifty 100 scanner.</p></div><span className="control-hint">DAILY CANDLES</span></div><div className="scanner-fields my-signal-fields"><label className="scanner-field"><span>Short SMA</span><div className="number-wrap"><input name="short_period" type="number" min="2" max="100" required value={inputs.short_period} onChange={update} /><small>days</small></div></label><label className="scanner-field"><span>Long SMA</span><div className="number-wrap"><input name="long_period" type="number" min="3" max="250" required value={inputs.long_period} onChange={update} /><small>days</small></div></label><label className="scanner-field"><span>Lookback days</span><div className="number-wrap"><input name="lookback_days" type="number" min="1" max="365" required value={inputs.lookback_days} onChange={update} /><small>days</small></div></label><label className="scanner-field"><span>Max stocks</span><div className="number-wrap"><input name="max_stocks" type="number" min="1" max="100" required value={inputs.max_stocks} onChange={update} /><small>rows</small></div></label><button className="primary-button generate-button" type="submit" disabled={starting || isScanning}>{starting ? <><Spinner /> Starting</> : isScanning ? <><Spinner /> Scanning</> : <>Run My Signal <span aria-hidden="true">↗</span></>}</button></div><div className="scanner-caption"><span className="caption-info">ⓘ</span> My Signal reads your long-term broker NSE equity holdings and applies the same SMA and ATR calculations. BSE-only holdings are excluded from this scanner.</div></form>
 
@@ -489,7 +509,7 @@ function MySignalTab() {
       {summary && <><div className="shortlists-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> PORTFOLIO REVIEW</div><h2>Top 5 to review</h2><p>Five newest eligible crossover dates in each direction, limited to stocks you hold.</p></div></div><div className="shortlists-grid"><SignalShortlist title="BUY MORE reviews" subtitle="Bullish crossovers in current holdings" signals={job?.highlights?.bullish || []} direction="bullish" limit={5} buyLabel="BUY MORE REVIEW" /><SignalShortlist title="SELL / EXIT reviews" subtitle="Bearish crossovers in current holdings" signals={job?.highlights?.bearish || []} direction="bearish" limit={5} buyLabel="SELL / EXIT" /></div></>}
       <div className="signals-results-heading"><div><h2>Your holdings and signals</h2><p>Fresh crossovers first; holdings without a recent crossover remain visible for context.</p></div>{summary && <span className="result-count">{visibleResults.length} stocks</span>}</div>
       {summary && <div className="signals-toolbar"><label className="filter-search"><span aria-hidden="true">⌕</span><input aria-label="Search your holdings" placeholder="Search ticker or company" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label className="filter-select sort-select"><span>Sort by</span><select value={sortBy === 'crossover_date' ? 'newest' : sortBy === 'portfolio_pnl' ? (sortDirection === 'asc' ? 'pnl_low' : 'pnl_high') : ['newest','ticker','pnl_high','pnl_low'].includes(sortBy) ? sortBy : 'custom'} onChange={(event) => choosePortfolioSort(event.target.value)}><option value="newest">Fresh crossover first</option><option value="ticker">Ticker A–Z</option><option value="pnl_high">P&amp;L: high to low</option><option value="pnl_low">P&amp;L: low to high</option><option value="custom">Selected column</option></select></label></div>}
-      {visibleResults.length > 0 ? <div className="signals-table-wrap"><table className="signals-table my-signal-table"><thead><tr><SortableHeader label="Ticker" sortKey="ticker" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Company" sortKey="company" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Shares" sortKey="holding_quantity" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Avg cost" sortKey="average_price" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Provider last price" sortKey="last_price" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Provider P&L" sortKey="portfolio_pnl" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Portfolio signal" sortKey="action_label" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Cross date" sortKey="crossover_date" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Latest / signal close" sortKey="close" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`SMA ${summary.short_period}`} sortKey="sma_short" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`SMA ${summary.long_period}`} sortKey="sma_long" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`ATR ${summary.atr_period}`} sortKey="atr" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Stop" sortKey="stop_price" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`Target ${summary.target_r_multiples[0]}R`} sortKey="target_1" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`Target ${summary.target_r_multiples[1]}R`} sortKey="target_2" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /></tr></thead><tbody>{visibleResults.map((row) => { const bullish = row.crossover_type === 'Bullish'; const bearish = row.crossover_type === 'Bearish'; return <tr key={row.ticker}><td><strong className="ticker">{row.ticker}</strong></td><td className="company-cell">{row.company || row.ticker}</td><td className="number-cell">{row.holding_quantity ?? '—'}</td><td className="number-cell">{formatPrice(row.average_price)}</td><td className="number-cell">{formatPrice(row.last_price)}</td><td className={`number-cell ${Number(row.portfolio_pnl) >= 0 ? 'level-target' : 'level-stop'}`}>{formatPrice(row.portfolio_pnl)}</td><td><span className={`signal-action ${bullish ? 'buy-action' : bearish ? 'sell-action' : ''}`}>{bullish ? 'BUY MORE REVIEW' : bearish ? 'SELL / EXIT REVIEW' : row.signal_state || 'No recent crossover'}</span></td><td className="date-cell">{row.crossover_date ? new Date(`${row.crossover_date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}</td><td className="number-cell">{formatPrice(row.crossover_type ? row.entry_reference : row.close)}</td><td className="number-cell muted-number">{formatPrice(row.sma_short)}</td><td className="number-cell muted-number">{formatPrice(row.sma_long)}</td><td className="number-cell muted-number">{formatPrice(row.atr)}</td><td className="number-cell level-stop">{formatPrice(row.crossover_type ? row.stop_price : null)}</td><td className="number-cell level-target">{formatPrice(row.crossover_type ? row.target_1 : null)}</td><td className="number-cell level-target">{formatPrice(row.crossover_type ? row.target_2 : null)}</td></tr>})}</tbody></table></div> : summary ? <div className="signals-empty"><h3>{summary.portfolio?.holding_count === 0 ? 'No NSE equity holdings found' : 'No holdings to display'}</h3><p>{summary.portfolio?.unsupported_exchange_holdings ? 'Your current holdings are outside the NSE equity scanner scope.' : 'Refresh after your account has eligible NSE equity holdings.'}</p></div> : !isScanning && <div className="signals-empty"><h3>Loading your portfolio…</h3><p>Your current broker holdings will appear here with crossover context.</p></div>}
+      {visibleResults.length > 0 ? <div className="signals-table-wrap"><table className="signals-table my-signal-table"><thead><tr><SortableHeader label="Ticker" sortKey="ticker" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Company" sortKey="company" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Shares" sortKey="holding_quantity" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Avg cost" sortKey="average_price" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Provider last price" sortKey="last_price" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Provider P&L" sortKey="portfolio_pnl" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Portfolio signal" sortKey="action_label" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Cross date" sortKey="crossover_date" {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Latest / signal close" sortKey="close" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`SMA ${summary.short_period}`} sortKey="sma_short" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`SMA ${summary.long_period}`} sortKey="sma_long" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`ATR ${summary.atr_period}`} sortKey="atr" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label="Stop" sortKey="stop_price" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`Target ${summary.target_r_multiples[0]}R`} sortKey="target_1" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /><SortableHeader label={`Target ${summary.target_r_multiples[1]}R`} sortKey="target_2" numeric {...{sortBy,sortDirection}} onSort={toggleSort} /></tr></thead><tbody>{visibleResults.map((row) => { const bullish = row.crossover_type === 'Bullish'; const bearish = row.crossover_type === 'Bearish'; return <tr key={row.ticker}><td><strong className="ticker">{row.ticker}</strong></td><td className="company-cell">{row.company || row.ticker}</td><td className="number-cell">{row.holding_quantity ?? '—'}</td><td className="number-cell">{formatPrice(row.average_price)}</td><td className="number-cell">{formatPrice(row.last_price)}</td><td className={`number-cell ${Number(row.portfolio_pnl) >= 0 ? 'level-target' : 'level-stop'}`}>{formatPrice(row.portfolio_pnl)}</td><td><span className={`signal-action ${bullish ? 'buy-action' : bearish ? 'sell-action' : ''}`}>{bullish ? 'BUY MORE REVIEW' : bearish ? 'SELL / EXIT REVIEW' : row.signal_state || 'No recent crossover'}</span></td><td className="date-cell">{row.crossover_date ? new Date(`${row.crossover_date}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}</td><td className="number-cell">{formatPrice(row.crossover_type ? row.entry_reference : row.close)}</td><td className="number-cell muted-number">{formatPrice(row.sma_short)}</td><td className="number-cell muted-number">{formatPrice(row.sma_long)}</td><td className="number-cell muted-number">{formatPrice(row.atr)}</td><td className="number-cell level-stop">{formatPrice(row.crossover_type ? row.stop_price : null)}</td><td className="number-cell level-target">{formatPrice(row.crossover_type ? row.target_1 : null)}</td><td className="number-cell level-target">{formatPrice(row.crossover_type ? row.target_2 : null)}</td></tr>})}</tbody></table></div> : summary ? <div className="signals-empty"><h3>{summary.portfolio?.holding_count === 0 ? 'No NSE equity holdings found' : 'No holdings to display'}</h3><p>{summary.portfolio?.unsupported_exchange_holdings ? 'Your current holdings are outside the NSE equity scanner scope.' : 'Refresh after your account has eligible NSE equity holdings.'}</p></div> : !isScanning && <div className="signals-empty"><h3>No My Signal scan loaded</h3><p>Select Refresh to load your current broker holdings and signals.</p></div>}
       {summary && <p className="signals-disclaimer">My Signal is a read-only research view. BUY MORE and SELL / EXIT labels are strategy review prompts, not personal recommendations or guaranteed outcomes. Portfolio P&amp;L and last price are supplied by your broker; crossover levels use a historical signal candle and do not consider your portfolio risk, taxes, costs, or goals. No orders are submitted.</p>}
     </section>
   )
@@ -524,6 +544,7 @@ function Dashboard({ onLogout }) {
       setError(err.message)
       if (err.status === 401) {
         await request('/api/auth/session', { method: 'DELETE' }).catch(() => {})
+        clearCachedScans()
         onLogout()
       }
     } finally {
@@ -539,6 +560,7 @@ function Dashboard({ onLogout }) {
 
   async function signOut() {
     try { await request('/api/auth/session', { method: 'DELETE' }) } catch { /* still return to login */ }
+    clearCachedScans()
     onLogout()
   }
 
