@@ -2,6 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 const SIGNAL_SESSION_KEY = 'kiteconnect.latestSignalScan.v1'
+const THEME_STORAGE_KEY = 'kiteconnect.dashboardTheme.v1'
+const THEMES = ['dark', 'light', 'colorful']
+
+function savedTheme() {
+  try {
+    const theme = window.localStorage.getItem(THEME_STORAGE_KEY)
+    return THEMES.includes(theme) ? theme : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
 
 function formatPrice(value) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
@@ -469,6 +480,7 @@ function AccessList({ title, description, values = [], empty }) {
 
 function Dashboard({ onLogout }) {
   const [tab, setTab] = useState('Overview')
+  const [theme, setTheme] = useState(savedTheme)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -492,16 +504,20 @@ function Dashboard({ onLogout }) {
 
   useEffect(() => { loadProfile() }, [loadProfile])
 
+  useEffect(() => {
+    try { window.localStorage.setItem(THEME_STORAGE_KEY, theme) } catch { /* preference stays in memory if storage is unavailable */ }
+  }, [theme])
+
   async function signOut() {
     try { await request('/api/auth/session', { method: 'DELETE' }) } catch { /* still return to login */ }
     onLogout()
   }
 
   return (
-    <div className="dashboard-shell">
+    <div className="dashboard-shell" data-theme={theme}>
       <header className="app-header">
         <div className="header-brand"><Brand /><span className="header-divider" /><span className="workspace-label">WORKSPACE</span></div>
-        <div className="header-actions"><span className="connection-pill"><span className="online-dot" /> Connected</span><button className="signout-button" onClick={signOut}><span className="signout-icon">↗</span> Sign out</button></div>
+        <div className="header-actions"><span className="connection-pill"><span className="online-dot" /> Connected</span><label className="theme-select"><span>Theme</span><select aria-label="Color theme" value={theme} onChange={(event) => setTheme(event.target.value)}><option value="dark">Dark</option><option value="light">Light</option><option value="colorful">Colorful</option></select></label><button className="signout-button" onClick={signOut}><span className="signout-icon">↗</span> Sign out</button></div>
       </header>
       <main className="dashboard-main">
         <div className="dashboard-top"><div className="breadcrumb">KITE CONNECT <span>/</span> ACCOUNT</div><div className="local-label"><span className="local-dot" /> LOCAL SESSION</div></div>

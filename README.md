@@ -7,6 +7,7 @@ The scanner is informational. It does not place orders or make investment decisi
 ## Contents
 
 - [What the app does](#what-the-app-does)
+- [App screenshots](#app-screenshots)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Setup and run](#setup-and-run)
@@ -16,6 +17,7 @@ The scanner is informational. It does not place orders or make investment decisi
 - [My Signal](#my-signal)
 - [Backend API](#backend-api)
 - [Business logic and unit tests](#business-logic-and-unit-tests)
+- [Browser UI tests](#browser-ui-tests)
 - [Security and local data](#security-and-local-data)
 - [Configuration and customization](#configuration-and-customization)
 - [Development roadmap](#development-roadmap)
@@ -25,11 +27,40 @@ The scanner is informational. It does not place orders or make investment decisi
 
 ## What the app does
 
+- **Appearance:** choose Dark, Light, or Colorful from the dashboard header. The selected theme is saved as a local browser preference and restored on your next visit.
 - **Overview:** shows the connection state and a small account summary.
 - **User:** retrieves the Kite profile and shows the account name, user ID, enabled products, and exchanges.
 - **Signals:** reads the current Nifty 100 constituents from the official NSE Indices CSV, maps them to Kite NSE equity instruments, fetches completed daily candles, detects SMA crossovers, and ranks the latest signals by crossover date. Rows clearly label a **BUY candidate** or **SELL / EXIT review**, show formula-based stop and target reference prices. Search and filter by ticker/company or crossover direction, click table headings to sort, and review separate Top 3 bullish and bearish shortlists.
 - **My Signal:** reads long-term NSE equity holdings from the signed-in Kite account and applies the same SMA crossover and ATR reference logic. It places holdings, Kite-reported last price/P&L, and recent signal context together, with separate Top 5 BUY MORE and SELL / EXIT review lists and clickable table sorting. It is read-only; it does not place orders or provide a personalized recommendation.
 - **Local session reuse:** keeps the access token in a backend-only file so a browser reload, Vite refresh, or local app restart does not require another login while the Kite session remains valid.
+
+## App screenshots
+
+These screenshots use synthetic account and scan data from the UI tests. They do not contain live Zerodha account details.
+
+<table>
+  <tr><th>Secure login</th><th>Overview</th></tr>
+  <tr>
+    <td><img src="docs/screenshots/login.png" alt="Kite Connect login page" width="100%"></td>
+    <td><img src="docs/screenshots/overview-dark.png" alt="Dark theme dashboard overview" width="100%"></td>
+  </tr>
+  <tr><th>User profile</th><th>Signals scanner</th></tr>
+  <tr>
+    <td><img src="docs/screenshots/user-profile-dark.png" alt="Kite account profile with products and exchanges" width="100%"></td>
+    <td><img src="docs/screenshots/signals-dark.png" alt="Nifty 100 SMA signals scanner with sample result" width="100%"></td>
+  </tr>
+  <tr><th>My Signal portfolio review</th><th>Light theme</th></tr>
+  <tr>
+    <td><img src="docs/screenshots/my-signal-dark.png" alt="My Signal holdings and crossover review" width="100%"></td>
+    <td><img src="docs/screenshots/theme-light.png" alt="Dashboard in the Light theme" width="100%"></td>
+  </tr>
+  <tr><th colspan="2">Colorful theme</th></tr>
+  <tr><td colspan="2"><img src="docs/screenshots/theme-colorful.png" alt="Dashboard in the Colorful theme" width="100%"></td></tr>
+</table>
+
+Mobile Overview preview:
+
+![Dashboard Overview on a phone](docs/screenshots/overview-mobile.png)
 
 ## Architecture
 
@@ -278,6 +309,20 @@ Current coverage is **100% (57/57) of executable statement lines in `backend/str
 
 Run the suite after changing an indicator, crossover, or target rule and before treating the change as complete. Add a focused case for the new rule, its boundary conditions, and missing/invalid inputs. These tests do not call Kite, NSE, or place orders. They verify calculations, not strategy profitability or trading suitability.
 
+## Browser UI tests
+
+The browser UI tests use Playwright with a local Chromium browser and mock FastAPI responses, so they do not need Zerodha credentials or live market data. They check the login, Overview, User, Signals, and My Signal screens at desktop (1440 px) and phone (390 px) widths for horizontal overflow, surfaces that escape the viewport, consistent section gaps, readable card gutters, separated number steppers and units, centered scanner button labels, populated signal tables, all three themes across dashboard tabs, and preference persistence after reload.
+
+Install frontend dependencies once, then run from `frontend/`:
+
+```bash
+npm install
+npx playwright install chromium
+npm run test:ui
+```
+
+Use `npm run test:ui:headed` to watch the browser while the tests run. Add or update these checks whenever a screen or interaction changes, and run them before treating a UI change as complete. The suite checks layout bounds; it does not replace a visual review of typography, color, or accessibility.
+
 ## Security and local data
 
 - The API secret is sent from the local browser form to the local FastAPI backend only for the login exchange. It is not written to disk by this app.
@@ -289,7 +334,7 @@ Run the suite after changing an indicator, crossover, or target rule and before 
 ## Configuration and customization
 
 - **Backend URL:** the frontend defaults to `http://127.0.0.1:8000`. To change it, create `frontend/.env.local` with `VITE_API_BASE_URL=http://127.0.0.1:8000` (replace the value as needed), then restart Vite. Update the FastAPI CORS allowlist in `backend/main.py` if the frontend origin changes.
-- **Colors, spacing, typography, responsive layout:** `frontend/src/styles.css`.
+- **Colors, spacing, typography, responsive layout, and dashboard themes:** `frontend/src/styles.css`; Playwright checks: `frontend/tests/ui/layout.spec.js`; gallery images: `docs/screenshots/`.
 - **Login and dashboard screens, tabs, scanner controls, and tables:** `frontend/src/App.jsx`.
 - **API behavior, session storage, profile/portfolio access, and API routes:** `backend/main.py`.
 - **Market-data loading, validation, scan orchestration, and ranking:** `backend/signals.py`.
@@ -315,11 +360,15 @@ Zerodha/
 │   ├── index.html
 │   ├── package.json
 │   ├── package-lock.json
+│   ├── playwright.config.js  # Browser UI test runner
+│   ├── tests/ui/layout.spec.js # Responsive screen layout checks
 │   ├── vite.config.js
 │   └── src/
 │       ├── App.jsx             # Login and dashboard UI
 │       ├── main.jsx            # React entry point
 │       └── styles.css          # Dark visual theme and responsive styles
+├── docs/
+│   └── screenshots/           # Synthetic UI examples embedded above
 ├── tests/
 │   ├── test_strategy.py        # Unit tests for deterministic strategy rules
 │   └── coverage_report.py      # Run unit tests and report statement-line coverage

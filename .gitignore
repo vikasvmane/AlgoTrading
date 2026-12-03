@@ -10,3 +10,4 @@ backend/__pycache__/
 .env
 *.env.local
 credentials.txt
+frontend/test-results/

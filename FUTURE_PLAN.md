@@ -123,6 +123,11 @@ This phase defines deterministic research references; it is not a backtested or 
 - Run `python3 -m unittest discover -s tests -v` from the repository root before considering a business-rule change complete. Unit tests must use deterministic local inputs and never require Kite credentials, network data, or live orders.
 - These tests establish calculation behavior only. Separate backtesting, source validation, and shadow evaluation remain necessary before treating a strategy as effective.
 
+## Cross-cutting engineering practice — browser UI tests (**Done: responsive layout checks; ongoing**)
+
+- Playwright checks the Login, Overview, User, Signals, and My Signal screens at desktop and phone widths using mocked API responses. It checks viewport fit, section gaps, card gutters, and populated signal tables.
+- Add or update UI checks whenever a visible page or interaction changes; run `cd frontend && npm run test:ui` before considering UI work complete. Keep visual review in the loop for spacing, typography, and accessibility that geometry assertions cannot evaluate.
+
 ## Suggested milestone order
 
 1. Complete Phase 0 scope and compliance/data review.
