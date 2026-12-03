@@ -1,6 +1,6 @@
-# Kite Connect Workspace
+# Algo Trading Dashboard
 
-A local trading account dashboard built with **React + Vite** and **Python + FastAPI**. It connects to Zerodha Kite Connect, displays the signed-in account profile, and scans Nifty 100 stocks for daily simple moving average (SMA) crossovers.
+A local trading account dashboard built with **React + Vite** and **Python + FastAPI**. It connects to Zerodha Kite Connect or Upstox through interchangeable provider adapters, displays the signed-in account profile, and scans Nifty 100 stocks for daily simple moving average (SMA) crossovers.
 
 The scanner is informational. It does not place orders or make investment decisions.
 
@@ -11,7 +11,7 @@ The scanner is informational. It does not place orders or make investment decisi
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Setup and run](#setup-and-run)
-- [Sign in to Kite](#sign-in-to-kite)
+- [Sign in](#sign-in)
 - [Use the dashboard](#use-the-dashboard)
 - [Understand Signals](#understand-signals)
 - [My Signal](#my-signal)
@@ -29,19 +29,19 @@ The scanner is informational. It does not place orders or make investment decisi
 
 - **Appearance:** choose Dark, Light, or Colorful from the dashboard header. The selected theme is saved as a local browser preference and restored on your next visit.
 - **Overview:** shows the connection state and a small account summary.
-- **User:** retrieves the Kite profile and shows the account name, user ID, enabled products, and exchanges.
-- **Signals:** reads the current Nifty 100 constituents from the official NSE Indices CSV, maps them to Kite NSE equity instruments, fetches completed daily candles, detects SMA crossovers, and ranks the latest signals by crossover date. Rows clearly label a **BUY candidate** or **SELL / EXIT review**, show formula-based stop and target reference prices. Search and filter by ticker/company or crossover direction, click table headings to sort, and review separate Top 3 bullish and bearish shortlists.
-- **My Signal:** reads long-term NSE equity holdings from the signed-in Kite account and applies the same SMA crossover and ATR reference logic. It places holdings, Kite-reported last price/P&L, and recent signal context together, with separate Top 5 BUY MORE and SELL / EXIT review lists and clickable table sorting. It is read-only; it does not place orders or provide a personalized recommendation.
-- **Local session reuse:** keeps the access token in a backend-only file so a browser reload, Vite refresh, or local app restart does not require another login while the Kite session remains valid.
+- **User:** retrieves the selected provider’s profile and shows the account name, user ID, enabled products, and exchanges.
+- **Signals:** reads the current Nifty 100 constituents from the official NSE Indices CSV, maps them to the selected provider’s NSE equity instruments, fetches completed daily candles, detects SMA crossovers, and ranks the latest signals by crossover date. Rows clearly label a **BUY candidate** or **SELL / EXIT review**, show formula-based stop and target reference prices. Search and filter by ticker/company or crossover direction, click table headings to sort, and review separate Top 3 bullish and bearish shortlists.
+- **My Signal:** reads long-term NSE equity holdings from the selected provider and applies the same SMA crossover and ATR reference logic. It places holdings, provider-reported last price/P&L, and recent signal context together, with separate Top 5 BUY MORE and SELL / EXIT review lists and clickable table sorting. It is read-only; it does not place orders or provide a personalized recommendation.
+- **Local session reuse:** keeps the access token in a backend-only file so a browser reload, Vite refresh, or local app restart does not require another login while the provider token remains valid.
 
 ## App screenshots
 
-These screenshots use synthetic account and scan data from the UI tests. They do not contain live Zerodha account details.
+These screenshots use synthetic account and scan data from the UI tests. They do not contain live broker account details.
 
 <table>
   <tr><th>Secure login</th><th>Overview</th></tr>
   <tr>
-    <td><img src="docs/screenshots/login.png" alt="Kite Connect login page" width="100%"></td>
+    <td><img src="docs/screenshots/login.png" alt="Provider-based trading dashboard login page" width="100%"></td>
     <td><img src="docs/screenshots/overview-dark.png" alt="Dark theme dashboard overview" width="100%"></td>
   </tr>
   <tr><th>User profile</th><th>Signals scanner</th></tr>
@@ -64,7 +64,7 @@ Mobile Overview preview:
 
 ## Architecture
 
-The React app talks only to the local FastAPI service. FastAPI holds the Kite session and makes authenticated requests to Kite Connect. The browser receives profile fields and scanner results, never the access token.
+The React app talks only to the local FastAPI service. FastAPI routes account and market-data work through a provider registry. Zerodha and Upstox adapters return the same normalized profile, holdings, instrument list, and daily OHLC candle shape. The scanner consumes that provider-neutral contract and does not import or call a broker SDK. The browser receives profile fields and scanner results, never an access token.
 
 ```mermaid
 flowchart LR
@@ -73,16 +73,27 @@ flowchart LR
     Session[(Local session file)]
     Instruments[(24 hour NSE instrument cache)]
     Indices[NSE Indices official Nifty 100 CSV]
+    Registry[Provider registry]
+    Zerodha[Zerodha adapter]
+    Upstox[Upstox adapter]
     Kite[Kite Connect API]
-    Scanner[SMA scanner]
+    UpstoxAPI[Upstox API]
+    Scanner[Provider-neutral SMA scanner]
 
     Browser -->|Login fields / profile / scans / portfolio review| API
-    API -->|Exchange request token; fetch profile, holdings, and candles| Kite
-    API -->|Save API key + access token| Session
+    API -->|Authenticate and query account/data| Registry
+    Registry -->|TRADING_DATA_PROVIDER| Zerodha
+    Registry -->|TRADING_DATA_PROVIDER| Upstox
+    Zerodha -->|Provider SDK calls| Kite
+    Upstox -->|HTTPS API calls| UpstoxAPI
+    API -->|Save provider ID + session material| Session
     Session -->|Reuse session| API
     API -->|Fetch current constituents| Indices
-    API -->|Load or refresh instrument tokens| Instruments
-    Kite -->|NSE instruments + daily candles| API
+    API -->|Load or refresh provider instrument IDs| Instruments
+    Kite -->|Profile, holdings, instruments, candles| Zerodha
+    UpstoxAPI -->|Profile, holdings, instruments, candles| Upstox
+    Zerodha -->|Normalized provider data| API
+    Upstox -->|Normalized provider data| API
     API --> Scanner
     Scanner -->|Ranked crossovers| API
     API -->|Status, profile fields, scan results| Browser
@@ -93,18 +104,29 @@ flowchart LR
 | Part | Responsibility |
 | --- | --- |
 | React frontend (`frontend/`) | Login form, dashboard tabs, scanner controls, progress, scan results, and My Signal portfolio review. It does not store or calculate with the access token. |
-| FastAPI backend (`backend/main.py`) | Login exchange, local session persistence, profile and read-only holdings scans, and background scan job endpoints. |
-| Scanner (`backend/signals.py`) | Loads the Nifty 100 CSV or current Kite NSE holdings, retrieves daily candles, calculates SMAs/ATR, validates inputs, and ranks crossovers. |
-| Kite Connect Python SDK | Authenticated access to the user profile, holdings, instrument list, and historical candles. |
+| FastAPI backend (`backend/main.py`) | Provider discovery, generic login/session routing, profile access, and background scan job endpoints. |
+| Provider contract and registry (`backend/providers/`) | Normalizes login, profile, holdings, NSE instruments, daily candles, provider-specific request pacing, and provider errors. Zerodha and Upstox adapters are registered. |
+| Scanner (`backend/signals.py`) | Loads the Nifty 100 CSV or provider holdings, then calculates SMAs/ATR, validates candles, and ranks crossovers using the common provider contract. |
+| Zerodha adapter (`backend/providers/zerodha.py`) | Wraps the Kite SDK and maps Kite instruments, account values, and daily candles into the normalized provider shape. |
+| Upstox adapter (`backend/providers/upstox.py`) | Exchanges the OAuth authorization code, downloads Upstox’s [NSE instrument master](https://upstox.com/developer/api-documentation/instruments/), and maps [profile](https://upstox.com/developer/api-documentation/get-profile/), [holdings](https://upstox.com/developer/api-documentation/get-holdings/), and [V3 daily candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/) into the normalized provider shape. |
 | NSE Indices CSV | Current Nifty 100 symbols and company names. |
+
+### Adding another provider
+
+`GET /api/providers` lists adapters registered in `backend/providers/registry.py`. Zerodha and Upstox are supported. To add another provider, implement the adapter and client contracts in `backend/providers/base.py`, translate authentication, profile, holdings, NSE instrument identifiers, daily OHLC candles, rate pacing, and provider errors into the normalized shape, then register it in `registry.py`. The scanner then uses the new adapter without knowing its SDK or API. The login page reads the active provider’s name and authorization-code label from the backend; provider selection stays in backend environment configuration. Never persist API secrets; persist only the minimum provider session material needed for local reuse.
+
+The adapter contract has two parts:
+
+- **Provider adapter:** `provider_id`, `display_name`, `authorization_code_label`, `authorization_url(api_key)`, `authenticate(credentials)`, and `connect(session_data)`.
+- **Connected client:** `profile()` returns `user_name`, `user_id`, `products`, and `exchanges`; `holdings()` returns `symbol`, `exchange`, `quantity`, `average_price`, `last_price`, and `pnl`; `list_instruments(exchange)` returns `instrument_id`, `symbol`, `company`, `exchange`, and `instrument_type`; `daily_candles(instrument_id, from_date, to_date)` returns rows with `date`, `open`, `high`, `low`, and `close`. Set `historical_request_interval` to respect that provider’s request limit. Map expired-login and invalid-instrument errors to the shared provider exceptions so the API and scanner can handle them consistently.
 
 ## Prerequisites
 
 1. **Python 3.11 or newer.** The project virtual environment is named `.venv`.
 2. **Node.js 20.19+ or 22.12+** and npm. These versions support the Vite version used by the project.
-3. **A Zerodha account and Kite Connect app** with its API key and API secret.
-4. **A request token** from the Kite login flow. Request tokens are short lived and should be exchanged promptly.
-5. Internet access from the machine running the backend, for Kite Connect and the official Nifty Indices CSV.
+3. **A Zerodha Kite Connect app or Upstox Developer app**, with its API key and API secret.
+4. **A short-lived authorization value:** a Kite request token or Upstox authorization code.
+5. Internet access from the machine running the backend, for the selected provider and the official Nifty Indices CSV.
 
 ## Setup and run
 
@@ -123,9 +145,16 @@ python -m pip install -r backend/requirements.txt
 
 If `.venv` already exists, activate it and install requirements as shown. On Windows, activate with `.venv\Scripts\activate` instead of `source .venv/bin/activate`.
 
-### 2. Start the backend
+### 2. Select the provider and start the backend
 
-In the first terminal, from the project root with `.venv` active:
+The backend defaults to Zerodha. To use Upstox, set its registered redirect URI and provider in the first terminal, from the project root with `.venv` active:
+
+```bash
+export TRADING_DATA_PROVIDER=upstox
+export UPSTOX_REDIRECT_URI='https://your-registered-redirect-uri'
+```
+
+For Zerodha, use `export TRADING_DATA_PROVIDER=zerodha` or leave the default. Start FastAPI in the same terminal so it inherits the settings:
 
 ```bash
 uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
@@ -151,9 +180,11 @@ To create a production build of the frontend:
 npm run build
 ```
 
-## Sign in to Kite
+## Sign in
 
-The app exchanges a Kite **request token**; it does not collect or store your Kite account password.
+The same login page works for both providers. It shows the active provider and labels the last field **Request token** for Zerodha or **Authorization code** for Upstox. `TRADING_DATA_PROVIDER` selects the provider; there is no provider selector in the UI. The page does not collect or store your broker account password.
+
+### Zerodha
 
 1. Find the API key and API secret in your Kite Connect developer app settings. See Kite’s [login flow documentation](https://kite.trade/docs/connect/v3/user/#login-flow) for the official sequence.
 2. Start both local services and open the app.
@@ -167,13 +198,21 @@ The app exchanges a Kite **request token**; it does not collect or store your Ki
 5. In the local app, enter the API key, API secret, and request token, then select **Connect to Kite**.
 6. On success, the app opens the dashboard and the backend saves the session locally.
 
-If the request token has expired or already been exchanged, start the Kite login flow again to obtain a fresh one. The saved access token is valid only for the Kite session period. On dashboard load, if the profile request shows that the session has expired, the app clears it and returns to login. If a later scanner request reports an expired session, select **Sign out** and log in again.
+If the request token has expired or already been exchanged, open a fresh provider login and get a new one. When the profile request shows that the saved session has expired, the app returns to login. If a later scanner request reports an expired session, select **Sign out** and log in again.
+
+### Upstox
+
+1. Create an app in [Upstox Developer Apps](https://account.upstox.com/developer/apps) and configure its redirect URI. Set `UPSTOX_REDIRECT_URI` to that exact registered URI before starting FastAPI.
+2. Set `TRADING_DATA_PROVIDER=upstox`, restart FastAPI, and open the app. Enter your Upstox API key and select **Open Upstox login**; the backend builds the official authorization URL using the key and configured redirect URI.
+3. Sign in and authorize at Upstox. Copy the `code` query parameter from the redirect URL and paste it into the **Authorization code** field. Enter the API secret and select **Connect to Upstox**.
+
+Upstox authorization codes are single-use and must be exchanged with the exact redirect URI, API key, and API secret. Its access token expires at 3:30 AM the following day, so repeat the login flow after expiry. The app stores that token only in the backend’s local session file. See Upstox’s [authentication guide](https://upstox.com/developer/api-documentation/authentication/) and [Get Token API](https://upstox.com/developer/api-documentation/get-token/) for the official flow.
 
 ## Use the dashboard
 
 ### Overview
 
-Shows whether a local Kite session is saved, a small account summary, and a shortcut to the User tab. It is a workspace overview, not a market quote screen.
+Shows whether a local broker session is saved, a small account summary, and a shortcut to the User tab. It is a workspace overview, not a market quote screen.
 
 ### User
 
@@ -184,11 +223,11 @@ The User tab calls `GET /api/profile` and displays:
 - Products enabled for the account
 - Exchanges enabled for the account
 
-The data is fetched from Kite when the dashboard loads. Use **Try again** if Kite is temporarily unavailable.
+The data is fetched from the selected provider when the dashboard loads. Use **Try again** if the provider is temporarily unavailable.
 
 ### Sign out
 
-Select **Sign out** in the dashboard header to delete the local session file and return to login. Signing out does not log out of the Zerodha website.
+Select **Sign out** in the dashboard header to delete the local session file and return to login. Signing out does not log out of the broker website.
 
 ## Understand Signals
 
@@ -256,18 +295,18 @@ The scanner intentionally excludes the current calendar date from each request, 
 ### Scan duration and data handling
 
 - Constituents are fetched from the [official Nifty 100 CSV](https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv) for each scan.
-- Kite NSE equity instrument tokens are cached under `backend/.local/` for 24 hours and refreshed after the cache expires.
-- Historical candles are requested one instrument at a time. Requests are paced to Kite’s documented [3 historical requests per second](https://kite.trade/docs/connect/v3/exceptions/#api-rate-limit) limit. See the [historical candle API reference](https://kite.trade/docs/connect/v3/historical/) for candle intervals and request details. A full scan therefore usually takes around 35 seconds, depending on network response time.
+- Provider NSE equity instruments are cached separately under `backend/.local/` for 24 hours and refreshed after the cache expires.
+- Historical candles are requested one instrument at a time and paced according to the selected adapter. Zerodha is paced to its documented [3 historical requests per second](https://kite.trade/docs/connect/v3/exceptions/#api-rate-limit) limit; Upstox’s daily history uses its [V3 historical candle API](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/). A full scan usually takes around 35 seconds, depending on network response time.
 - A background job reports progress so the user can move between dashboard tabs while the scan continues. The most recent completed derived scan result is retained in the browser tab’s `sessionStorage`, so it can be restored after a page reload in that tab. This temporary browser session cache contains the displayed summary and signals, not raw candle history; it is cleared when the tab session ends or browser storage is cleared. Scan jobs and progress remain in backend memory until the backend restarts.
 - Each result includes its source candle timestamp and retrieval timestamp. The scan summary records constituent CSV, instrument-master, and historical-candle provenance without storing raw candle history.
 - Daily candle checks remove invalid and future-dated rows, collapse duplicate dates, sort out-of-order rows, count unavailable/insufficient history, and flag large close gaps for review. The Signals tab marks partial or possibly stale scans and explains the warnings. A stale warning is based on calendar-day age; holidays can make it conservative.
-- Kite instrument tokens are refreshed from the current instrument master after the first invalid-instrument response. Symbols that still cannot be mapped are omitted and counted. Historical request failures are counted; available signals are still returned with a partial-data warning.
+- Provider instrument identifiers are refreshed from the current instrument master after the first invalid-instrument response. Symbols that still cannot be mapped are omitted and counted. Historical request failures are counted; available signals are still returned with a partial-data warning.
 
 ## My Signal
 
-Open **My Signal** to review the signed-in Kite account’s long-term **NSE equity holdings**. The page loads automatically when opened and can be refreshed at any time. It shows shares, average cost, Kite-reported last price and P&L, SMA alignment, the most recent crossover within the selected lookback, ATR stop/target references. Holdings without a fresh crossover stay in the list with a “No crossover in lookback” status. Separate Top 5 lists show the newest bullish (BUY MORE review) and bearish (SELL / EXIT review) crossover dates among your holdings. Click any table heading to sort that column.
+Open **My Signal** to review the signed-in provider account’s long-term **NSE equity holdings**. The page loads automatically when opened and can be refreshed at any time. It shows shares, average cost, provider-reported last price and P&L, SMA alignment, the most recent crossover within the selected lookback, ATR stop/target references. Holdings without a fresh crossover stay in the list with a “No crossover in lookback” status. Separate Top 5 lists show the newest bullish (BUY MORE review) and bearish (SELL / EXIT review) crossover dates among your holdings. Click any table heading to sort that column.
 
-The page uses Kite’s [holdings API](https://kite.trade/docs/connect/v3/portfolio/#holdings), which returns long-term equity holdings and fields such as quantity, average price, last price, and P&L. It excludes BSE-only holdings and does not include derivatives, mutual funds, or intraday positions. The browser receives these account fields only for this page; they are not saved to browser storage by My Signal. A **BUY MORE REVIEW** label means the same bullish crossover appeared in a stock currently held. **SELL / EXIT REVIEW** means the same bearish crossover appeared. Neither label is personalized advice, a trade instruction, or an order. Levels use the historical crossover candle and do not account for average cost or portfolio risk.
+The page uses the selected provider’s long-term holdings API: [Kite holdings](https://kite.trade/docs/connect/v3/portfolio/#holdings) or [Upstox holdings](https://upstox.com/developer/api-documentation/get-holdings/). It excludes BSE-only holdings and does not include derivatives, mutual funds, or intraday positions. The browser receives these account fields only for this page; they are not saved to browser storage by My Signal. A **BUY MORE REVIEW** label means the same bullish crossover appeared in a stock currently held. **SELL / EXIT REVIEW** means the same bearish crossover appeared. Neither label is personalized advice, a trade instruction, or an order. Levels use the historical crossover candle and do not account for average cost or portfolio risk.
 
 
 The My Signal scan uses the same default 6/30 SMA periods, 90-day crossover lookback, completed daily candles, data-quality checks, and source provenance as Signals. Holdings and signal results are fetched fresh when the page opens or **Refresh** is selected.
@@ -279,19 +318,22 @@ The frontend uses these local endpoints:
 | Method and path | Purpose | Browser response |
 | --- | --- | --- |
 | `GET /api/health` | Check whether FastAPI is responding. | Service status. |
-| `GET /api/auth/status` | Check whether a local session file exists. | `authenticated` boolean only. |
-| `POST /api/auth/login` | Exchange request token using the API key and API secret. | Success status only; never the access token. |
+| `GET /api/providers` | List registered provider adapters. | Zerodha and Upstox IDs and display names. |
+| `GET /api/providers/active` | Read the provider selected by backend configuration. | Provider ID, display name, and authorization-code field label. |
+| `GET /api/auth/authorize-url?api_key=...` | Build the active provider’s broker authorization URL. | URL only; Upstox requires `UPSTOX_REDIRECT_URI`. |
+| `GET /api/auth/status` | Check whether a local provider session exists. | `authenticated` boolean only. |
+| `POST /api/auth/login` | Authenticate the provider selected by `TRADING_DATA_PROVIDER` using the form values in `credentials`. Legacy top-level Zerodha fields are still accepted. | Success status only; never a provider access token. |
 | `DELETE /api/auth/session` | Sign out and remove the saved session. | Empty success response. |
-| `GET /api/profile` | Fetch the Kite profile for the saved session. | User name, ID, products, and exchanges. |
+| `GET /api/profile` | Fetch the profile through the saved provider adapter. | User name, ID, products, and exchanges. |
 | `POST /api/signals/scans` | Start a Nifty 100 scan. | A scan job ID. |
-| `POST /api/signals/my-stocks/scans` | Read current Kite holdings and scan their NSE equity symbols. | A scan job ID. |
+| `POST /api/signals/my-stocks/scans` | Read current provider holdings and scan their NSE equity symbols. | A scan job ID. |
 | `GET /api/signals/scans/{job_id}` | Poll scan progress and retrieve its results. | Status, progress, summary, data-quality counts/warnings, source provenance, ranked signal rows with source-candle dates/retrieval timestamps, and the separate Top 3 bullish/bearish highlights for Signals and Top 5 highlights for My Signal. |
 
 The interactive schema is available at `http://127.0.0.1:8000/docs` while the backend is running.
 
 ## Business logic and unit tests
 
-Business rules that can be evaluated without Kite or network access live in `backend/strategy.py`: rolling SMA, Wilder ATR, bullish/bearish crossover detection, and ATR stop/target reference levels. `backend/signals.py` handles exchange/Kite data retrieval, validation, scan orchestration, and ranking, and calls those pure functions. The FastAPI route and account/session logic stays in `backend/main.py`.
+Business rules that can be evaluated without a broker or network access live in `backend/strategy.py`: rolling SMA, Wilder ATR, bullish/bearish crossover detection, and ATR stop/target reference levels. `backend/signals.py` works with the provider-neutral client contract; SDK-specific calls stay in provider adapters under `backend/providers/`. The FastAPI route and account/session logic stays in `backend/main.py`.
 
 The unit tests use Python’s built-in `unittest`; no test-only package install is required. From the project root, with Python 3.11+ available, run:
 
@@ -311,7 +353,7 @@ Run the suite after changing an indicator, crossover, or target rule and before 
 
 ## Browser UI tests
 
-The browser UI tests use Playwright with a local Chromium browser and mock FastAPI responses, so they do not need Zerodha credentials or live market data. They check the login, Overview, User, Signals, and My Signal screens at desktop (1440 px) and phone (390 px) widths for horizontal overflow, surfaces that escape the viewport, consistent section gaps, readable card gutters, separated number steppers and units, centered scanner button labels, populated signal tables, all three themes across dashboard tabs, and preference persistence after reload.
+The browser UI tests use Playwright with a local Chromium browser and mock FastAPI responses, so they do not need broker credentials or live market data. They check provider-aware login labels and submission, the Overview, User, Signals, and My Signal screens at desktop (1440 px) and phone (390 px) widths for horizontal overflow, surfaces that escape the viewport, consistent section gaps, readable card gutters, separated number steppers and units, centered scanner button labels, populated signal tables, all three themes across dashboard tabs, and preference persistence after reload.
 
 Install frontend dependencies once, then run from `frontend/`:
 
@@ -325,19 +367,21 @@ Use `npm run test:ui:headed` to watch the browser while the tests run. Add or up
 
 ## Security and local data
 
-- The API secret is sent from the local browser form to the local FastAPI backend only for the login exchange. It is not written to disk by this app.
-- The access token is saved in `backend/.local/kite_session.json` with owner-only file permissions where the operating system supports them. The `.local` folder is ignored by Git. The token is stored locally, not encrypted by the app.
-- The access token is never included in a frontend response, React state, URL, or browser storage. The browser gets an authenticated/unauthenticated status and the specific profile or signal data it requested.
+- Provider login secrets are sent from the local browser form to the local FastAPI backend only for the exchange. It is not written to disk by this app.
+- Provider session material is saved in `backend/.local/broker_session.json` with owner-only file permissions where the operating system supports them. Existing `kite_session.json` files remain readable so the current user does not need to log in again; sign out removes both formats. The `.local` folder is ignored by Git. Provider access tokens are stored locally, not encrypted by the app.
+- The access token is never included in a frontend response, React state, URL, or browser storage. The browser gets an authenticated/unauthenticated status and the specific profile or signal data it requested. The authorization code is entered into the login form; it is not put into the URL by this app.
 - `credentials.txt`, local `.env.local` files, `.venv/`, `node_modules/`, build output, and backend local data are excluded by `.gitignore`. Do not commit or share local credentials or session files.
 - The FastAPI CORS allowlist is restricted to the local Vite origins `http://localhost:5173` and `http://127.0.0.1:5173`. Keep this app on a trusted local machine; do not expose the development servers to the public internet.
 
 ## Configuration and customization
 
+- **Provider:** set backend `TRADING_DATA_PROVIDER=zerodha` or `TRADING_DATA_PROVIDER=upstox`; it defaults to `zerodha`. For Upstox, also set `UPSTOX_REDIRECT_URI` to the exact URI registered in the Upstox Developer app. Restart FastAPI after changing either setting. The choice is intentionally not exposed as a UI toggle.
 - **Backend URL:** the frontend defaults to `http://127.0.0.1:8000`. To change it, create `frontend/.env.local` with `VITE_API_BASE_URL=http://127.0.0.1:8000` (replace the value as needed), then restart Vite. Update the FastAPI CORS allowlist in `backend/main.py` if the frontend origin changes.
 - **Colors, spacing, typography, responsive layout, and dashboard themes:** `frontend/src/styles.css`; Playwright checks: `frontend/tests/ui/layout.spec.js`; gallery images: `docs/screenshots/`.
 - **Login and dashboard screens, tabs, scanner controls, and tables:** `frontend/src/App.jsx`.
 - **API behavior, session storage, profile/portfolio access, and API routes:** `backend/main.py`.
-- **Market-data loading, validation, scan orchestration, and ranking:** `backend/signals.py`.
+- **Provider contracts and adapters:** `backend/providers/base.py`, `backend/providers/zerodha.py`, `backend/providers/upstox.py`, and `backend/providers/registry.py`.
+- **Market-data validation, scan orchestration, and ranking:** `backend/signals.py`.
 - **Pure business rules:** `backend/strategy.py`; unit tests: `tests/test_strategy.py`.
 - **Python dependencies:** `backend/requirements.txt`.
 - **Frontend dependencies and scripts:** `frontend/package.json` and `frontend/package-lock.json`.
@@ -351,11 +395,16 @@ The Signals tab and My Signal tab show crossover labels and ATR-based stop/targe
 ```text
 Zerodha/
 ├── backend/
-│   ├── main.py                 # FastAPI endpoints and local session handling
-│   ├── signals.py              # Market data loading and scan orchestration
+│   ├── main.py                 # Provider-neutral API routes and local session handling
+│   ├── providers/
+│   │   ├── base.py             # Normalized provider contracts and errors
+│   │   ├── registry.py         # Registered provider adapters
+│   │   ├── zerodha.py          # Kite Connect implementation
+│   │   └── upstox.py           # Upstox OAuth and market-data implementation
+│   ├── signals.py              # Provider-neutral scan orchestration
 │   ├── strategy.py             # Pure SMA, ATR, crossover, and target rules
 │   ├── requirements.txt        # Python dependencies
-│   └── .local/                 # Local token and instrument cache; ignored by Git
+│   └── .local/                 # Local session and provider instrument caches; ignored by Git
 ├── frontend/
 │   ├── index.html
 │   ├── package.json
@@ -381,20 +430,20 @@ Zerodha/
 ## Data definitions and known limitations
 
 - The scanner uses the official Nifty 100 constituent CSV fetched at scan time. It does not have a historical constituent archive, so it does not support survivorship-safe historical evaluation or backtesting.
-- Kite’s historical endpoint supplies daily candles. The app uses the candle date marker as the trading-session date, excludes today, and records both that date and the request retrieval time with each signal.
-- Corporate-action handling is provided by Kite’s historical-data service and is not independently validated by this app. The app does not use a separate corporate-actions feed. A close-to-close move of 30% or more is flagged for review; this is only an anomaly check, not proof of a bad candle or a corporate action.
-- A partial scan may still show available signals. Check the quality panel’s mapped-symbol, history, invalid-row, and request-failure counts before relying on the output. The current-member universe can omit renamed or delisted symbols and is unsuitable for historical membership analysis. Kite’s [historical candle guide](https://kite.trade/docs/connect/v3/historical/) and [rate-limit guide](https://kite.trade/docs/connect/v3/exceptions/#api-rate-limit) describe the source endpoint and request limit.
+- The selected provider supplies daily candles. The app uses the candle date marker as the trading-session date, excludes today, and records both that date and the request retrieval time with each signal.
+- Corporate-action handling is provider-managed and is not independently validated by this app. The app does not use a separate corporate-actions feed. A close-to-close move of 30% or more is flagged for review; this is only an anomaly check, not proof of a bad candle or a corporate action.
+- A partial scan may still show available signals. Check the quality panel’s mapped-symbol, history, invalid-row, and request-failure counts before relying on the output. The current-member universe can omit renamed or delisted symbols and is unsuitable for historical membership analysis.
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
 | Frontend says the backend is unavailable | Confirm the backend terminal is running at port `8000`; open `http://127.0.0.1:8000/api/health`. |
-| Login fails | Request tokens expire quickly and are single-use. Start a fresh Kite login flow and confirm the API key, API secret, and app redirect URL. |
-| User profile says the session expired | Kite access tokens are time limited. Sign in again with a fresh request token. |
+| Login fails | Authorization values expire quickly and are single-use. Start a fresh provider login flow. For Upstox, confirm `UPSTOX_REDIRECT_URI` exactly matches the URI registered in the developer app. |
+| User profile says the session expired | Sign in again with a fresh provider authorization value. Upstox access tokens expire at 3:30 AM the following day. |
 | Signals results disappear after a page reload | Restore is limited to the same browser tab session. Check that browser session storage is enabled; a new tab or cleared browser data starts without the temporary result. Select **Refresh** to fetch a new scan. |
-| Signals scan reports a network or data error | Check internet access to Kite Connect and `niftyindices.com`, confirm the Kite session is valid, then retry. |
-| Signals scan takes a while | A full Nifty 100 scan makes roughly 100 daily-history requests and is intentionally paced to respect Kite’s historical API limit. |
+| Signals scan reports a network or data error | Check internet access to the selected provider and `niftyindices.com`, confirm the provider session is valid, then retry. |
+| Signals scan takes a while | A full Nifty 100 scan makes roughly 100 daily-history requests and is paced to respect the selected provider’s API limit. |
 | Vite cannot use port `5173` | Stop the process already using it or change the Vite port and the FastAPI CORS allowlist together. |
 | Python packages fail to install | Confirm Python 3.11+ is active and that `.venv` is activated before installing `backend/requirements.txt`. |
 

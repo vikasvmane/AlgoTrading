@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from backend.providers.base import InstrumentUnavailableError, ProviderAuthenticationError, ProviderClient
 from backend.strategy import (
     ATR_PERIOD,
     STOP_ATR_MULTIPLE,
@@ -26,9 +27,7 @@ from backend.strategy import (
 NIFTY_100_CSV_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_DATA_DIR = PROJECT_ROOT / "backend" / ".local"
-INSTRUMENT_CACHE = LOCAL_DATA_DIR / "nse_equities.json"
 INSTRUMENT_CACHE_SECONDS = 24 * 60 * 60
-HISTORICAL_REQUEST_INTERVAL = 0.36  # Kite documents a 3 requests/second historical limit.
 MARKET_TIMEZONE = ZoneInfo("Asia/Kolkata")
 STRATEGY_VERSION = "nifty100-sma-crossover-atr-v1"
 
@@ -41,7 +40,7 @@ def fetch_nifty100_constituents() -> tuple[list[dict[str, str]], dict[str, Any]]
     response = requests.get(
         NIFTY_100_CSV_URL,
         timeout=20,
-        headers={"User-Agent": "KiteConnectLocalDashboard/1.0"},
+        headers={"User-Agent": "LocalTradingDashboard/1.0"},
     )
     response.raise_for_status()
     retrieved_at = now_market_iso()
@@ -77,17 +76,24 @@ def fetch_nifty100_constituents() -> tuple[list[dict[str, str]], dict[str, Any]]
     }
 
 
-def load_nse_equities(kite: Any, force_refresh: bool = False) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+def instrument_cache_path(provider_id: str) -> Path:
+    safe_provider_id = "".join(char for char in provider_id.lower() if char.isalnum() or char in "-_")
+    return LOCAL_DATA_DIR / f"nse_equities_{safe_provider_id}.json"
+
+
+def load_nse_equities(provider: ProviderClient, force_refresh: bool = False) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    cache_path = instrument_cache_path(provider.provider_id)
     try:
-        if not force_refresh and INSTRUMENT_CACHE.exists():
-            cache_mtime = INSTRUMENT_CACHE.stat().st_mtime
+        if not force_refresh and cache_path.exists():
+            cache_mtime = cache_path.stat().st_mtime
             cache_age = max(0, time.time() - cache_mtime)
             if cache_age < INSTRUMENT_CACHE_SECONDS:
-                cached = json.loads(INSTRUMENT_CACHE.read_text(encoding="utf-8"))
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict) and cached:
                     cached_at = datetime.fromtimestamp(cache_mtime, MARKET_TIMEZONE).isoformat(timespec="seconds")
                     return cached, {
-                        "source": "Kite Connect NSE instrument master",
+                        "source": f"{provider.display_name} NSE instrument master",
+                        "provider": provider.provider_id,
                         "retrieved_at": cached_at,
                         "cache_status": "cached",
                         "cache_age_seconds": round(cache_age),
@@ -95,29 +101,30 @@ def load_nse_equities(kite: Any, force_refresh: bool = False) -> tuple[dict[str,
     except (OSError, ValueError):
         pass
 
-    instruments = kite.instruments("NSE")
+    records = provider.list_instruments("NSE")
     equities = {
-        str(item.get("tradingsymbol", "")).upper(): {
-            "instrument_token": int(item["instrument_token"]),
-            "name": item.get("name") or item.get("tradingsymbol") or "",
+        str(item["symbol"]).upper(): {
+            "instrument_id": str(item["instrument_id"]),
+            "name": item.get("company") or item.get("symbol") or "",
         }
-        for item in instruments
+        for item in records
         if item.get("exchange") == "NSE"
         and item.get("instrument_type") == "EQ"
-        and item.get("tradingsymbol")
-        and item.get("instrument_token")
+        and item.get("symbol")
+        and item.get("instrument_id") is not None
     }
 
     LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    temp_path = INSTRUMENT_CACHE.with_suffix(".tmp")
+    temp_path = cache_path.with_suffix(".tmp")
     try:
         temp_path.write_text(json.dumps(equities), encoding="utf-8")
-        temp_path.replace(INSTRUMENT_CACHE)
-        INSTRUMENT_CACHE.chmod(0o600)
+        temp_path.replace(cache_path)
+        cache_path.chmod(0o600)
     except OSError:
         temp_path.unlink(missing_ok=True)
     return equities, {
-        "source": "Kite Connect NSE instrument master",
+        "source": f"{provider.display_name} NSE instrument master",
+        "provider": provider.provider_id,
         "retrieved_at": now_market_iso(),
         "cache_status": "refreshed",
         "cache_age_seconds": 0,
@@ -161,7 +168,7 @@ def validate_daily_candles(candles: list[dict[str, Any]], to_date: Any) -> tuple
 
 
 def scan_nifty100(
-    kite: Any,
+    provider: ProviderClient,
     short_period: int,
     long_period: int,
     lookback_days: int,
@@ -173,10 +180,10 @@ def scan_nifty100(
     portfolio_provenance = None
     unsupported_portfolio_holdings = 0
     if portfolio_mode:
-        holdings = kite.holdings()
+        holdings = provider.holdings()
         portfolio_fetched_at = now_market_iso()
         for holding in holdings:
-            symbol = str(holding.get("tradingsymbol") or "").strip().upper()
+            symbol = str(holding.get("symbol") or "").strip().upper()
             exchange = str(holding.get("exchange") or "").upper()
             quantity = int(holding.get("quantity") or 0)
             if not symbol or quantity <= 0:
@@ -204,11 +211,11 @@ def scan_nifty100(
                 }
         constituents = [{"symbol": symbol, "company": symbol} for symbol in portfolio_by_symbol]
         universe_provenance = {
-            "source": "Kite Connect portfolio holdings",
+            "source": f"{provider.display_name} portfolio holdings",
             "retrieved_at": portfolio_fetched_at,
         }
         portfolio_provenance = {
-            "source": "Kite Connect long-term equity holdings",
+            "source": f"{provider.display_name} long-term equity holdings",
             "retrieved_at": portfolio_fetched_at,
             "holding_count": len(portfolio_by_symbol),
             "nse_holding_count": len(portfolio_by_symbol),
@@ -216,14 +223,14 @@ def scan_nifty100(
         }
     else:
         constituents, universe_provenance = fetch_nifty100_constituents()
-    instruments, instrument_provenance = load_nse_equities(kite)
+    instruments, instrument_provenance = load_nse_equities(provider)
     matched = [
         (constituent, instruments.get(constituent["symbol"]))
         for constituent in constituents
     ]
     matched = [(constituent, instrument) for constituent, instrument in matched if instrument]
     if not matched and not portfolio_mode:
-        raise RuntimeError("No requested stocks matched Kite's NSE equity instrument list.")
+        raise RuntimeError(f"No requested stocks matched {provider.display_name} NSE equity instruments.")
 
     today = datetime.now(MARKET_TIMEZONE).date()
     from_date = today - timedelta(days=(max(long_period, ATR_PERIOD) + lookback_days) * 2 + 20)
@@ -273,44 +280,42 @@ def scan_nifty100(
 
     for index, (constituent, instrument) in enumerate(matched, start=1):
         instrument = instruments.get(constituent["symbol"], instrument)
-        wait_for = HISTORICAL_REQUEST_INTERVAL - (time.monotonic() - last_started)
+        wait_for = provider.historical_request_interval - (time.monotonic() - last_started)
         if wait_for > 0:
             time.sleep(wait_for)
         last_started = time.monotonic()
 
         retrieved_at = None
         try:
-            candles = kite.historical_data(
-                instrument["instrument_token"],
+            candles = provider.daily_candles(
+                instrument["instrument_id"],
                 from_date.strftime("%Y-%m-%d"),
                 to_date.strftime("%Y-%m-%d"),
-                "day",
             )
             retrieved_at = now_market_iso()
-        except Exception as exc:
-            if type(exc).__name__ in {"TokenException", "PermissionException"}:
-                raise RuntimeError("The saved Kite session has expired. Log in again and rerun the scan.") from None
-            if type(exc).__name__ == "InputException" and not instrument_refresh_attempted:
+        except ProviderAuthenticationError:
+            raise RuntimeError(f"The saved {provider.display_name} session has expired. Log in again and rerun the scan.") from None
+        except InstrumentUnavailableError:
+            if not instrument_refresh_attempted:
                 instrument_refresh_attempted = True
-                instruments, instrument_provenance = load_nse_equities(kite, force_refresh=True)
+                instruments, instrument_provenance = load_nse_equities(provider, force_refresh=True)
                 refreshed_instrument = instruments.get(constituent["symbol"])
                 if refreshed_instrument:
                     instrument = refreshed_instrument
-                    retry_wait = HISTORICAL_REQUEST_INTERVAL - (time.monotonic() - last_started)
+                    retry_wait = provider.historical_request_interval - (time.monotonic() - last_started)
                     if retry_wait > 0:
                         time.sleep(retry_wait)
                     last_started = time.monotonic()
                     try:
-                        candles = kite.historical_data(
-                            instrument["instrument_token"],
+                        candles = provider.daily_candles(
+                            instrument["instrument_id"],
                             from_date.strftime("%Y-%m-%d"),
                             to_date.strftime("%Y-%m-%d"),
-                            "day",
                         )
                         retrieved_at = now_market_iso()
-                    except Exception as retry_exc:
-                        if type(retry_exc).__name__ in {"TokenException", "PermissionException"}:
-                            raise RuntimeError("The saved Kite session has expired. Log in again and rerun the scan.") from None
+                    except ProviderAuthenticationError:
+                        raise RuntimeError(f"The saved {provider.display_name} session has expired. Log in again and rerun the scan.") from None
+                    except Exception:
                         failed += 1
                         if portfolio_mode:
                             signals_by_symbol[constituent["symbol"]]["signal_state"] = "History request failed"
@@ -328,6 +333,12 @@ def scan_nifty100(
                     signals_by_symbol[constituent["symbol"]]["signal_state"] = "History request failed"
                 on_progress(index, len(matched), constituent["symbol"])
                 continue
+        except Exception:
+            failed += 1
+            if portfolio_mode:
+                signals_by_symbol[constituent["symbol"]]["signal_state"] = "History request failed"
+            on_progress(index, len(matched), constituent["symbol"])
+            continue
 
         candles_received += len(candles)
         candles, candle_checks = validate_daily_candles(candles, to_date)
@@ -366,7 +377,7 @@ def scan_nifty100(
                 "sma_short": round(float(short_sma[latest_index]), 2) if short_sma[latest_index] is not None else None,
                 "sma_long": round(float(long_sma[latest_index]), 2) if long_sma[latest_index] is not None else None,
                 "atr": round(latest_atr, 2) if latest_atr is not None else None,
-                "data_source": "Kite Connect historical daily candles",
+                "data_source": f"{provider.display_name} historical daily candles",
                 "source_candle_timestamp": candles[latest_index]["date"].isoformat(),
                 "candle_retrieved_at": retrieved_at,
             })
@@ -428,7 +439,7 @@ def scan_nifty100(
                 "levels_available": levels["levels_available"],
                 "risk_per_share": levels["risk_per_share"],
                 "target_method": "ATR(14) Wilder · 1.5 ATR stop · 1R / 2R targets",
-                "data_source": "Kite Connect historical daily candles",
+                "data_source": f"{provider.display_name} historical daily candles",
                 "source_candle_timestamp": candles[candle_index]["date"].isoformat(),
                 "candle_retrieved_at": retrieved_at,
                 "sma_short": round(float(current_short), 2),
@@ -462,8 +473,8 @@ def scan_nifty100(
     if stale_symbols:
         warnings.append(f"{stale_symbols} mapped instruments have latest candles more than four calendar days behind the requested date; holidays may explain some delays.")
     if missing_instruments:
-        missing_label = "current Kite holdings" if portfolio_mode else "current index constituents"
-        warnings.append(f"{missing_instruments} {missing_label} could not be mapped to the current Kite NSE instrument list; renamed or removed symbols may be included.")
+        missing_label = f"current {provider.display_name} holdings" if portfolio_mode else "current index constituents"
+        warnings.append(f"{missing_instruments} {missing_label} could not be mapped to the current {provider.display_name} NSE instrument list; renamed or removed symbols may be included.")
     if failed:
         warnings.append(f"{failed} historical requests failed, so this scan is incomplete.")
     if unavailable_history:
@@ -504,16 +515,17 @@ def scan_nifty100(
         "universe": universe_provenance,
         "instrument_master": instrument_provenance,
         "historical_candles": {
-            "source": "Kite Connect historical daily candles",
+            "source": f"{provider.display_name} historical daily candles",
             "interval": "day",
             "retrieved_at": now_market_iso(),
             "requested_from_date": from_date.isoformat(),
             "requested_through_date": to_date.isoformat(),
             "latest_available_date": latest_available_date,
-            "candle_timestamp_semantics": "Daily candle date marker supplied by Kite; interpreted as the trading-session date.",
+            "provider": provider.provider_id,
+            "candle_timestamp_semantics": "Daily candle date marker supplied by the selected provider; interpreted as the trading-session date.",
             "corporate_action_policy": "Provider adjustments may be applied; no independent corporate-action feed is used. Large close gaps are flagged for review.",
         },
-        "universe_policy": ("Current Kite NSE equity holdings at scan time." if portfolio_mode else "Current official Nifty 100 membership at scan time; not a historical membership snapshot."),
+        "universe_policy": (f"Current {provider.display_name} NSE equity holdings at scan time." if portfolio_mode else "Current official Nifty 100 membership at scan time; not a historical membership snapshot."),
         "historical_evaluation_supported": False,
     }
 

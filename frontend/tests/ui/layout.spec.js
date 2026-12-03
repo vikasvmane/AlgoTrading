@@ -97,12 +97,35 @@ for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 
 
     test('login screen spacing fits the viewport', async ({ page }) => {
       await page.route('http://127.0.0.1:8000/api/auth/status', (route) => route.fulfill({ json: { authenticated: false } }))
+      await page.route('http://127.0.0.1:8000/api/providers/active', (route) => route.fulfill({ json: { id: 'zerodha', name: 'Zerodha Kite Connect', authorization_code_label: 'Request token' } }))
       await page.goto('/')
       await expect(page.getByRole('heading', { name: /welcome back/i })).toBeVisible()
       const card = await page.locator('.login-card').evaluate((element) => { const style = getComputedStyle(element); return { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight) } })
       expect(card.left, 'login card has a readable inner gutter').toBeGreaterThanOrEqual(18)
       expect(card.right, 'login card has a readable inner gutter').toBeGreaterThanOrEqual(18)
       await expectLayoutFits(page, 'login')
+    })
+
+    test('login form follows the backend-selected provider without a UI selector', async ({ page }) => {
+      let submittedLogin = null
+      await page.route('http://127.0.0.1:8000/api/auth/status', (route) => route.fulfill({ json: { authenticated: false } }))
+      await page.route('http://127.0.0.1:8000/api/providers/active', (route) => route.fulfill({ json: { id: 'upstox', name: 'Upstox', authorization_code_label: 'Authorization code' } }))
+      await page.route('http://127.0.0.1:8000/api/auth/login', async (route) => {
+        submittedLogin = route.request().postDataJSON()
+        await route.fulfill({ json: { authenticated: true } })
+      })
+      await page.route('http://127.0.0.1:8000/api/profile', (route) => route.fulfill({ json: profile }))
+      await page.goto('/')
+      await expect(page.getByText('Upstox app details')).toBeVisible()
+      await expect(page.getByLabel('Authorization code')).toBeVisible()
+      await expect(page.getByRole('button', { name: /open upstox login/i })).toBeVisible()
+      await expect(page.getByRole('combobox')).toHaveCount(0)
+      await page.getByLabel('API key').fill('upstox-client-id')
+      await page.getByLabel('API secret').fill('upstox-client-secret')
+      await page.getByLabel('Authorization code').fill('one-time-code')
+      await page.getByRole('button', { name: /connect to upstox/i }).click()
+      await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible()
+      expect(submittedLogin).toEqual({ credentials: { api_key: 'upstox-client-id', api_secret: 'upstox-client-secret', request_token: 'one-time-code' } })
     })
 
 
