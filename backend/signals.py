@@ -12,6 +12,16 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from backend.strategy import (
+    ATR_PERIOD,
+    STOP_ATR_MULTIPLE,
+    TARGET_R_MULTIPLES,
+    calculate_reference_levels,
+    detect_crossover,
+    rolling_sma,
+    wilder_atr,
+)
+
 
 NIFTY_100_CSV_URL = "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -21,9 +31,6 @@ INSTRUMENT_CACHE_SECONDS = 24 * 60 * 60
 HISTORICAL_REQUEST_INTERVAL = 0.36  # Kite documents a 3 requests/second historical limit.
 MARKET_TIMEZONE = ZoneInfo("Asia/Kolkata")
 STRATEGY_VERSION = "nifty100-sma-crossover-atr-v1"
-ATR_PERIOD = 14
-STOP_ATR_MULTIPLE = 1.5
-TARGET_R_MULTIPLES = (1, 2)
 
 
 def now_market_iso() -> str:
@@ -151,46 +158,6 @@ def validate_daily_candles(candles: list[dict[str, Any]], to_date: Any) -> tuple
         if previous_close > 0 and abs(current["close"] / previous_close - 1) >= 0.30:
             counters["large_gaps"] += 1
     return ordered, counters
-
-
-def rolling_sma(values: list[float], period: int) -> list[float | None]:
-    output: list[float | None] = [None] * len(values)
-    rolling_sum = 0.0
-    for index, value in enumerate(values):
-        rolling_sum += value
-        if index >= period:
-            rolling_sum -= values[index - period]
-        if index >= period - 1:
-            output[index] = rolling_sum / period
-    return output
-
-
-def wilder_atr(candles: list[dict[str, Any]], period: int = ATR_PERIOD) -> list[float | None]:
-    """Return Wilder-smoothed ATR aligned to each candle."""
-    true_ranges: list[float] = []
-    for index, candle in enumerate(candles):
-        high = float(candle["high"])
-        low = float(candle["low"])
-        if index == 0:
-            true_ranges.append(high - low)
-            continue
-        previous_close = float(candles[index - 1]["close"])
-        true_ranges.append(max(
-            high - low,
-            abs(high - previous_close),
-            abs(low - previous_close),
-        ))
-
-    output: list[float | None] = [None] * len(candles)
-    if len(true_ranges) < period:
-        return output
-
-    current_atr = sum(true_ranges[:period]) / period
-    output[period - 1] = current_atr
-    for index in range(period, len(true_ranges)):
-        current_atr = (current_atr * (period - 1) + true_ranges[index]) / period
-        output[index] = current_atr
-    return output
 
 
 def scan_nifty100(
@@ -416,11 +383,12 @@ def scan_nifty100(
             if None in (previous_short, previous_long, current_short, current_long):
                 continue
 
-            crossover_type = None
-            if previous_short <= previous_long and current_short > current_long:
-                crossover_type = "Bullish"
-            elif previous_short >= previous_long and current_short < current_long:
-                crossover_type = "Bearish"
+            crossover_type = detect_crossover(
+                previous_short,
+                previous_long,
+                current_short,
+                current_long,
+            )
             if not crossover_type:
                 continue
 
@@ -433,19 +401,14 @@ def scan_nifty100(
                 continue
 
             entry_reference = closes[candle_index]
-            risk_per_share = atr_value * STOP_ATR_MULTIPLE
-            if crossover_type == "Bullish":
-                stop_price = entry_reference - risk_per_share
-                target_1 = entry_reference + risk_per_share * TARGET_R_MULTIPLES[0]
-                target_2 = entry_reference + risk_per_share * TARGET_R_MULTIPLES[1]
-                action_label = "BUY candidate"
-            else:
-                stop_price = entry_reference + risk_per_share
-                target_1 = entry_reference - risk_per_share * TARGET_R_MULTIPLES[0]
-                target_2 = entry_reference - risk_per_share * TARGET_R_MULTIPLES[1]
-                action_label = "SELL / EXIT review"
-
-            levels_are_positive = min(stop_price, target_1, target_2) > 0
+            levels = calculate_reference_levels(
+                crossover_type,
+                entry_reference,
+                atr_value,
+                STOP_ATR_MULTIPLE,
+                TARGET_R_MULTIPLES,
+            )
+            action_label = "BUY candidate" if crossover_type == "Bullish" else "SELL / EXIT review"
 
             signals_by_symbol[constituent["symbol"]] = {
                 "ticker": constituent["symbol"],
@@ -459,11 +422,11 @@ def scan_nifty100(
                 "close": round(closes[candle_index], 2),
                 "entry_reference": round(entry_reference, 2),
                 "atr": round(atr_value, 2),
-                "stop_price": round(stop_price, 2) if levels_are_positive else None,
-                "target_1": round(target_1, 2) if levels_are_positive else None,
-                "target_2": round(target_2, 2) if levels_are_positive else None,
-                "levels_available": levels_are_positive,
-                "risk_per_share": round(risk_per_share, 2),
+                "stop_price": levels["stop_price"],
+                "target_1": levels["targets"][0],
+                "target_2": levels["targets"][1],
+                "levels_available": levels["levels_available"],
+                "risk_per_share": levels["risk_per_share"],
                 "target_method": "ATR(14) Wilder · 1.5 ATR stop · 1R / 2R targets",
                 "data_source": "Kite Connect historical daily candles",
                 "source_candle_timestamp": candles[candle_index]["date"].isoformat(),
@@ -479,8 +442,9 @@ def scan_nifty100(
     all_rows.sort(key=lambda row: (row["crossover_date"] is not None, row["crossover_date"] or "", row["ticker"]), reverse=True)
     signal_rows = [row for row in all_rows if row["crossover_type"] in {"Bullish", "Bearish"}]
     signals = all_rows if portfolio_mode else signal_rows
-    top_bullish = [row.copy() for row in signal_rows if row["crossover_type"] == "Bullish"][:3]
-    top_bearish = [row.copy() for row in signal_rows if row["crossover_type"] == "Bearish"][:3]
+    shortlist_size = 5 if portfolio_mode else 3
+    top_bullish = [row.copy() for row in signal_rows if row["crossover_type"] == "Bullish"][:shortlist_size]
+    top_bearish = [row.copy() for row in signal_rows if row["crossover_type"] == "Bearish"][:shortlist_size]
     for group in (top_bullish, top_bearish):
         for rank, signal in enumerate(group, start=1):
             signal["rank"] = rank

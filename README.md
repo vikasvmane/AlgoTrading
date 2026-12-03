@@ -15,6 +15,7 @@ The scanner is informational. It does not place orders or make investment decisi
 - [Understand Signals](#understand-signals)
 - [My Signal](#my-signal)
 - [Backend API](#backend-api)
+- [Business logic and unit tests](#business-logic-and-unit-tests)
 - [Security and local data](#security-and-local-data)
 - [Configuration and customization](#configuration-and-customization)
 - [Development roadmap](#development-roadmap)
@@ -26,8 +27,8 @@ The scanner is informational. It does not place orders or make investment decisi
 
 - **Overview:** shows the connection state and a small account summary.
 - **User:** retrieves the Kite profile and shows the account name, user ID, enabled products, and exchanges.
-- **Signals:** reads the current Nifty 100 constituents from the official NSE Indices CSV, maps them to Kite NSE equity instruments, fetches completed daily candles, detects SMA crossovers, and ranks the latest signals by crossover date. Rows clearly label a **BUY candidate** or **SELL / EXIT review** and show formula-based stop and target reference prices. Search and filter by ticker/company or crossover direction, sort the table, and review separate Top 3 bullish and bearish shortlists.
-- **My Signal:** reads long-term NSE equity holdings from the signed-in Kite account and applies the same SMA crossover and ATR reference logic. It places holdings, Kite-reported last price/P&L, and recent signal context together. It is read-only; it does not place orders or provide a personalized recommendation.
+- **Signals:** reads the current Nifty 100 constituents from the official NSE Indices CSV, maps them to Kite NSE equity instruments, fetches completed daily candles, detects SMA crossovers, and ranks the latest signals by crossover date. Rows clearly label a **BUY candidate** or **SELL / EXIT review**, show formula-based stop and target reference prices. Search and filter by ticker/company or crossover direction, click table headings to sort, and review separate Top 3 bullish and bearish shortlists.
+- **My Signal:** reads long-term NSE equity holdings from the signed-in Kite account and applies the same SMA crossover and ATR reference logic. It places holdings, Kite-reported last price/P&L, and recent signal context together, with separate Top 5 BUY MORE and SELL / EXIT review lists and clickable table sorting. It is read-only; it does not place orders or provide a personalized recommendation.
 - **Local session reuse:** keeps the access token in a backend-only file so a browser reload, Vite refresh, or local app restart does not require another login while the Kite session remains valid.
 
 ## Architecture
@@ -184,13 +185,15 @@ The result’s date, close, ATR, stop, target, and SMA values are taken from the
 
 ### Signal labels and reference levels
 
-The current strategy is **Nifty 100 SMA crossover + ATR v1**:
+The current research view combines **SMA crossover + ATR reference levels**:
 
 - A bullish crossover is labeled **BUY candidate**. It means the configured long-entry crossover rule fired; it is not an order or a personalized instruction to buy.
 - A bearish crossover in the Nifty 100 Signals tab is labeled **SELL / EXIT review**. That scanner does not read holdings. In the separate My Signal tab, the same bearish crossover is shown beside held-stock context to support a review of existing exposure; it is not an automatic sell or a short-entry prompt.
 - **Entry reference** is the close of the crossover candle. The scan uses completed daily candles only and excludes the current calendar date, so an unfinished daily bar cannot create a signal.
 - **ATR(14)** uses Wilder smoothing of True Range. True Range is the maximum of high minus low, the absolute high minus prior close, and the absolute low minus prior close. See [QuantConnect’s ATR reference](https://www.quantconnect.com/docs/v2/writing-algorithms/indicators/supported-indicators/average-true-range) for the indicator definition.
 - The stop distance is `1.5 × ATR(14)`. **1R** is that per-share distance. For a bullish signal, Stop = reference close − 1R, Target 1 = reference close + 1R, and Target 2 = reference close + 2R. For a bearish signal, the stop and target reference levels are mirrored above/below the close to show a downside scenario.
+
+Kite Connect does not provide fundamental ratios such as stock P/E, so the app does not display P/E. A future fundamentals feature needs a reliable supported data source before it can be shown or used as a signal.
 
 These are formula-based research references, not tested trading levels, actual order prices, or guarantees. Bearish downside targets are not short recommendations or required exit prices. A displayed **SELL / EXIT review** does not confirm that the user owns the stock. No orders are sent. If a mathematically calculated level is non-positive, the table shows `—` for those levels.
 
@@ -200,7 +203,7 @@ After a scan completes, use the controls above the table to:
 
 - Search ticker symbols or company names.
 - Show all signals, only bullish crossovers, or only bearish crossovers.
-- Sort the displayed table by newest crossover, oldest crossover, ticker A–Z, close price high-to-low, or close price low-to-high.
+- Sort by the preset options or click any table heading to sort that column in ascending/descending order.
 
 **Max Stocks** selects the newest signals returned for the main table. Search, direction filters, and table sorting then apply to those displayed rows. The two **Top 3 to review** cards are separate: each shows the three most recent bullish or bearish signals from the full scan, even if those rows fall outside Max Stocks. Their ranks are independent for each direction and are based on crossover date, not a prediction of return.
 
@@ -231,9 +234,10 @@ The scanner intentionally excludes the current calendar date from each request, 
 
 ## My Signal
 
-Open **My Signal** to review the signed-in Kite account’s long-term **NSE equity holdings**. The page loads automatically when opened and can be refreshed at any time. It shows shares, average cost, Kite-reported last price and P&L, SMA alignment, the most recent crossover within the selected lookback, and the same ATR stop/target references used by Signals. Holdings without a fresh crossover stay in the list with a “No crossover in lookback” status. Search and sort by crossover recency, ticker, or Kite-reported P&L.
+Open **My Signal** to review the signed-in Kite account’s long-term **NSE equity holdings**. The page loads automatically when opened and can be refreshed at any time. It shows shares, average cost, Kite-reported last price and P&L, SMA alignment, the most recent crossover within the selected lookback, ATR stop/target references. Holdings without a fresh crossover stay in the list with a “No crossover in lookback” status. Separate Top 5 lists show the newest bullish (BUY MORE review) and bearish (SELL / EXIT review) crossover dates among your holdings. Click any table heading to sort that column.
 
 The page uses Kite’s [holdings API](https://kite.trade/docs/connect/v3/portfolio/#holdings), which returns long-term equity holdings and fields such as quantity, average price, last price, and P&L. It excludes BSE-only holdings and does not include derivatives, mutual funds, or intraday positions. The browser receives these account fields only for this page; they are not saved to browser storage by My Signal. A **BUY MORE REVIEW** label means the same bullish crossover appeared in a stock currently held. **SELL / EXIT REVIEW** means the same bearish crossover appeared. Neither label is personalized advice, a trade instruction, or an order. Levels use the historical crossover candle and do not account for average cost or portfolio risk.
+
 
 The My Signal scan uses the same default 6/30 SMA periods, 90-day crossover lookback, completed daily candles, data-quality checks, and source provenance as Signals. Holdings and signal results are fetched fresh when the page opens or **Refresh** is selected.
 
@@ -250,9 +254,29 @@ The frontend uses these local endpoints:
 | `GET /api/profile` | Fetch the Kite profile for the saved session. | User name, ID, products, and exchanges. |
 | `POST /api/signals/scans` | Start a Nifty 100 scan. | A scan job ID. |
 | `POST /api/signals/my-stocks/scans` | Read current Kite holdings and scan their NSE equity symbols. | A scan job ID. |
-| `GET /api/signals/scans/{job_id}` | Poll scan progress and retrieve its results. | Status, progress, summary, data-quality counts/warnings, source provenance, ranked signal rows with source-candle dates/retrieval timestamps, and the separate Top 3 bullish/bearish highlights. |
+| `GET /api/signals/scans/{job_id}` | Poll scan progress and retrieve its results. | Status, progress, summary, data-quality counts/warnings, source provenance, ranked signal rows with source-candle dates/retrieval timestamps, and the separate Top 3 bullish/bearish highlights for Signals and Top 5 highlights for My Signal. |
 
 The interactive schema is available at `http://127.0.0.1:8000/docs` while the backend is running.
+
+## Business logic and unit tests
+
+Business rules that can be evaluated without Kite or network access live in `backend/strategy.py`: rolling SMA, Wilder ATR, bullish/bearish crossover detection, and ATR stop/target reference levels. `backend/signals.py` handles exchange/Kite data retrieval, validation, scan orchestration, and ranking, and calls those pure functions. The FastAPI route and account/session logic stays in `backend/main.py`.
+
+The unit tests use Python’s built-in `unittest`; no test-only package install is required. From the project root, with Python 3.11+ available, run:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The current suite has **14 unit tests**. To run the same tests and print current statement-line coverage for `backend/strategy.py`, use:
+
+```bash
+python3 tests/coverage_report.py
+```
+
+Current coverage is **100% (57/57) of executable statement lines in `backend/strategy.py`** (docstrings excluded; branch coverage is not measured). This percentage is intentionally limited to the pure strategy module; it does not describe coverage of API routes, NSE/Kite data retrieval, or scan orchestration. The report script uses Python’s built-in `trace` module and adds no dependency.
+
+Run the suite after changing an indicator, crossover, or target rule and before treating the change as complete. Add a focused case for the new rule, its boundary conditions, and missing/invalid inputs. These tests do not call Kite, NSE, or place orders. They verify calculations, not strategy profitability or trading suitability.
 
 ## Security and local data
 
@@ -268,7 +292,8 @@ The interactive schema is available at `http://127.0.0.1:8000/docs` while the ba
 - **Colors, spacing, typography, responsive layout:** `frontend/src/styles.css`.
 - **Login and dashboard screens, tabs, scanner controls, and tables:** `frontend/src/App.jsx`.
 - **API behavior, session storage, profile/portfolio access, and API routes:** `backend/main.py`.
-- **Nifty constituent loading, instrument matching, candle retrieval, SMA calculations, and ranking:** `backend/signals.py`.
+- **Market-data loading, validation, scan orchestration, and ranking:** `backend/signals.py`.
+- **Pure business rules:** `backend/strategy.py`; unit tests: `tests/test_strategy.py`.
 - **Python dependencies:** `backend/requirements.txt`.
 - **Frontend dependencies and scripts:** `frontend/package.json` and `frontend/package-lock.json`.
 
@@ -282,7 +307,8 @@ The Signals tab and My Signal tab show crossover labels and ATR-based stop/targe
 Zerodha/
 ├── backend/
 │   ├── main.py                 # FastAPI endpoints and local session handling
-│   ├── signals.py              # Nifty 100 data loading and SMA crossover scanner
+│   ├── signals.py              # Market data loading and scan orchestration
+│   ├── strategy.py             # Pure SMA, ATR, crossover, and target rules
 │   ├── requirements.txt        # Python dependencies
 │   └── .local/                 # Local token and instrument cache; ignored by Git
 ├── frontend/
@@ -294,6 +320,9 @@ Zerodha/
 │       ├── App.jsx             # Login and dashboard UI
 │       ├── main.jsx            # React entry point
 │       └── styles.css          # Dark visual theme and responsive styles
+├── tests/
+│   ├── test_strategy.py        # Unit tests for deterministic strategy rules
+│   └── coverage_report.py      # Run unit tests and report statement-line coverage
 ├── .gitignore
 ├── AGENTS.md                   # Project contribution guidance
 ├── FUTURE_PLAN.md              # Staged roadmap and trading/compliance gates

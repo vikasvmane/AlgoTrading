@@ -38,7 +38,7 @@ Keep this distinction visible in the README and UI until those capabilities are 
 
 ### Phase 1 — Specify signals, BUY/SELL meaning, and targets (**Done: research display v1**)
 
-The user approved this research-only calculation for v1. It defines deterministic reference levels; it is not a backtested or execution-ready strategy.
+This phase defines deterministic research references; it is not a backtested or execution-ready strategy.
 
 - **Strategy ID:** `nifty100-sma-crossover-atr-v1`.
 - **Universe and bars:** the latest Nifty 100 constituents mapped to NSE equity instruments; daily candles. The request ends on the prior calendar date, excluding the current day’s potentially incomplete candle.
@@ -48,10 +48,11 @@ The user approved this research-only calculation for v1. It defines deterministi
 - **Entry reference:** close of the completed crossover candle, not an assumed fill.
 - **ATR method:** True Range is the maximum of high-low, absolute high-prior-close, and absolute low-prior-close. ATR(14) uses the initial average of the first 14 True Ranges and then Wilder smoothing. Reference: [QuantConnect ATR documentation](https://www.quantconnect.com/docs/v2/writing-algorithms/indicators/supported-indicators/average-true-range).
 - **Stop/targets:** stop distance = 1.5 × ATR(14); 1R = that per-share distance. Bullish levels: Stop = reference − 1R, Target 1 = reference + 1R, Target 2 = reference + 2R. Bearish levels are mirrored as downside scenario references; they do not imply a short trade or a required exit price. Non-positive calculated price levels are omitted as `—`.
-- The UI displays direction/action, crossover date, reference close, ATR, stop, targets, selected SMAs, strategy explanation, and the fact that no order is sent. The Top 3 bullish/bearish lists stay ranked by crossover recency.
+- The UI displays direction/action, crossover date, reference close, ATR, stop, targets, selected SMAs, strategy explanation, and the fact that no order is sent. The Signals page shows Top 3 and My Signal shows Top 5 bullish/bearish holding reviews, ranked by crossover recency.
+- The deterministic rules in `backend/strategy.py` have isolated unit tests in `tests/test_strategy.py` for SMA, ATR, crossover boundaries, and stop/targets (14 tests; current statement-line coverage is reported in the README). Run `python3 -m unittest discover -s tests -v` before accepting changes to these rules.
 - These values are **not backtested or validated** and do not account for actual fills, slippage, costs, positions, or personal circumstances. Do not interpret them as a recommendation or expected return. Tune or replace these defaults only through a documented research process and backtesting in a permitted data environment.
 
-**Phase 1 exit criteria met:** the v1 universe, candle policy, crossover conditions, action-label meanings, entry reference, ATR calculation, target formula, and ranking behavior are documented and reflected in the app. Position-aware execution, short selling, backtesting, and live orders remain out of scope for this phase.
+**Phase 1 exit criteria met:** the universe, candle policy, crossover conditions, action-label meanings, entry reference, ATR calculation, target formula, and ranking behavior are documented and reflected in the app. Position-aware execution, short selling, backtesting, and live orders remain out of scope for this phase.
 
 ### Phase 2 — Improve market data quality and provenance (**Done: scan quality v1**)
 
@@ -71,6 +72,8 @@ The user approved this research-only calculation for v1. It defines deterministi
 - Include realistic execution assumptions: brokerage, exchange and statutory charges, spread, slippage, partial fills, rejected orders, holidays, and order timing. Keep charge schedules configurable and sourced from current broker/exchange terms.
 - Evaluate out-of-sample and walk-forward periods. Report drawdown, exposure, turnover, win/loss distribution, and costs in addition to returns. Keep parameter selection separate from evaluation data to reduce overfitting.
 - Store strategy version and run configuration with each backtest. Do not present backtest performance as a forecast.
+- Evaluate additional confirmation factors independently before combining them: relative volume/liquidity, RSI or ADX momentum/trend strength, a broad-market regime/breadth filter, sector-relative strength, and earnings growth/quality. Prefer one factor at a time with explicit data dates, missing-data rules, and out-of-sample validation.
+- Kite Connect does not expose fundamental P/E. Add valuation only after a reliable, permitted data source is selected; compare sector/industry peers and earnings quality rather than using a universal threshold. Keep valuation separate from technical triggers until evidence supports a tested combination.
 
 **Exit criteria:** reproducible runs on a permitted dataset with documented assumptions, costs, validation periods, and limitations.
 
@@ -112,6 +115,13 @@ The user approved this research-only calculation for v1. It defines deterministi
 - Roll out to a tightly limited, supervised pilot only after the previous gates pass. Review logs and actual execution against the strategy before changing limits.
 
 **Exit criteria:** documented runbook, incident/kill-switch procedure, reconciliation, monitoring, and a reviewed limited pilot.
+
+## Cross-cutting engineering practice — unit tests (**Done: initial strategy suite; ongoing**)
+
+- Pure business rules stay in `backend/strategy.py`; provider calls and scan orchestration stay in `backend/signals.py`, and API/session behavior stays in `backend/main.py`.
+- Every new or changed indicator, crossover condition, target formula, or valuation rule gets unit cases for expected behavior, boundaries, and missing/invalid inputs.
+- Run `python3 -m unittest discover -s tests -v` from the repository root before considering a business-rule change complete. Unit tests must use deterministic local inputs and never require Kite credentials, network data, or live orders.
+- These tests establish calculation behavior only. Separate backtesting, source validation, and shadow evaluation remain necessary before treating a strategy as effective.
 
 ## Suggested milestone order
 
